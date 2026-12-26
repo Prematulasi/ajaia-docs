@@ -1,0 +1,139 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Ajaia Docs</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/quill@2.0.3/dist/quill.snow.css">
+<style>
+body{margin:0;font:15px system-ui,sans-serif;background:#e8edf0;color:#172126;display:flex;flex-wrap:wrap;min-height:100vh}
+aside{flex:1 1 230px;max-width:300px;padding:16px;background:#14343b;color:#fff}
+main{flex:4 1 420px;padding:16px;min-width:0}
+button,select,input{font:inherit;padding:7px;border-radius:4px;border:1px solid #9aabb0}
+aside select,aside button{width:100%;margin-bottom:8px}
+#list button{text-align:left;background:none;color:#fff;border-color:#47666d}
+#bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+#title{flex:1;font-size:20px}
+.ql-toolbar,.ql-container{background:#fff}
+.ql-editor{min-height:65vh;font:17px/1.6 Georgia,serif}
+[hidden]{display:none!important}
+@media print{aside,#bar,#access,#msg,.ql-toolbar{display:none!important}body{background:#fff}.ql-container{border:0!important}}
+</style></head><body>
+<aside><h2>Ajaia Docs</h2>
+<label>Signed in as <select id="user"></select></label>
+<button id="new">New document</button>
+<label>Import .txt, .md or .docx (max 1 MB)<br><input id="file" type="file" accept=".txt,.md,.docx"></label>
+<div id="list"></div></aside>
+<main><p id="msg" role="status">Create or open a document.</p>
+<section id="doc" hidden>
+<div id="bar"><input id="title" maxlength="120" aria-label="Document title"><button id="save">Save</button>
+<button id="md">Export Markdown</button><button id="pdf">Print / PDF</button>
+<span id="share"><select id="who" aria-label="Share with"></select> <button id="add">Share</button></span></div>
+<p id="access"></p><div id="editor"></div></section></main>
+<script src="https://cdn.jsdelivr.net/npm/quill@2.0.3/dist/quill.js"></script>
+<script src="md.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const quill = new Quill('#editor', { theme: 'snow', formats: ['header', 'bold', 'italic', 'underline', 'list'], modules: { toolbar: [
+  [{ header: [1, 2, 3, false] }], ['bold', 'italic', 'underline'], [{ list: 'ordered' }, { list: 'bullet' }]] } });
+let user, users, cur, dirty = false, timer, saving = Promise.resolve();
+const say = t => $('msg').textContent = t;
+
+async function api(url, method = 'GET', body) {
+  const form = body instanceof FormData;
+  const headers = { 'x-user': user };
+  if (body && !form) headers['Content-Type'] = 'application/json';
+  const r = await fetch('/api' + url, { method, headers, body: form ? body : body && JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw Error(data.error || 'Request failed');
+  return data;
+}
+function flush() {
+  clearTimeout(timer);
+  return saving = saving.then(async () => {
+    if (!cur || !dirty) return;
+    dirty = false;
+    try {
+      const d = await api('/docs/' + cur.id, 'PUT',
+        { title: $('title').value, content: quill.getContents(), version: cur.version });
+      cur.version = d.version; say('Saved'); await list();
+    } catch (e) { dirty = true; say(e.message); }
+  });
+}
+function changed() { dirty = true; say('Unsaved changes'); clearTimeout(timer); timer = setTimeout(flush, 1200); }
+async function leave() {
+  await flush();
+  return !dirty || confirm('Changes are not saved. Discard them?');
+}
+async function list() {
+  const docs = await api('/docs');
+  $('list').replaceChildren(...[['My documents', true], ['Shared with me', false]].flatMap(([label, own]) => {
+    const h = document.createElement('h4'); h.textContent = label;
+    return [h, ...docs.filter(d => d.isOwner === own).map(d => {
+      const b = document.createElement('button');
+      b.textContent = own ? d.title : d.title + ' (from ' + d.owner + ')';
+      b.onclick = () => run(async () => { if (await leave()) show(await api('/docs/' + d.id)); });
+      return b;
+    })];
+  }));
+}
+function show(d) {
+  cur = d; dirty = false; $('doc').hidden = false;
+  $('title').value = d.title;
+  quill.setContents(d.content, 'silent'); quill.history.clear();
+  $('share').hidden = !d.isOwner;
+  $('who').replaceChildren(...users.filter(u => u !== user).map(u => new Option(u)));
+  $('access').textContent = d.isOwner
+    ? 'Owned by you. Shared with: ' + (d.sharedWith.join(', ') || 'no one')
+    : 'Shared by ' + d.owner;
+  if (d.isOwner) for (const email of d.sharedWith) {
+    const b = document.createElement('button');
+    b.textContent = 'Remove ' + email;
+    b.onclick = () => run(async () => {
+      await flush();
+      if (dirty) return;
+      await api('/docs/' + d.id + '/share/' + encodeURIComponent(email), 'DELETE');
+      show(await api('/docs/' + d.id)); say('Access removed');
+    });
+    $('access').append(' ', b);
+  }
+  say('Opened');
+}
+const run = fn => fn().catch(e => say(e.message));
+quill.on('text-change', (a, b, source) => { if (source === 'user') changed(); });
+$('title').oninput = changed;
+$('save').onclick = () => { dirty = true; flush(); };
+$('new').onclick = () => run(async () => { if (await leave()) { show(await api('/docs', 'POST')); await list(); } });
+$('file').onchange = e => run(async () => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f || !await leave()) return;
+  const body = new FormData(); body.append('file', f);
+  const d = await api('/import', 'POST', body);
+  show(d);
+  if (d.html !== undefined) {
+    quill.setContents(quill.clipboard.convert({ html: d.html }), 'silent');
+    dirty = true; await flush();
+  }
+  await list();
+});
+$('add').onclick = () => run(async () => {
+  await flush();
+  if (dirty) return;
+  await api('/docs/' + cur.id + '/share', 'POST', { email: $('who').value });
+  show(await api('/docs/' + cur.id)); say('Shared');
+});
+$('user').onchange = () => run(async () => {
+  if (!await leave()) { $('user').value = user; return; }
+  user = $('user').value; cur = null; dirty = false; $('doc').hidden = true; say('Signed in as ' + user);
+  await list();
+});
+$('md').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([toMarkdown(quill.getContents())], { type: 'text/markdown' }));
+  a.download = ($('title').value.replace(/[\\/:*?"<>|]/g, '-') || 'document') + '.md';
+  a.click(); URL.revokeObjectURL(a.href);
+};
+$('pdf').onclick = () => print();
+onbeforeunload = e => { if (dirty) e.preventDefault(); };
+run(async () => {
+  users = await (await fetch('/api/users')).json();
+  $('user').replaceChildren(...users.map(u => new Option(u)));
+  user = users[0]; await list();
+});
+</script></body></html>
