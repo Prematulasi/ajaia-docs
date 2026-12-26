@@ -1,6 +1,6 @@
 # Ajaia Docs: Walkthrough Script (3:03)
 
-  ** Walkthrough video ** : https://drive.google.com/file/d/1iSqhUtjMCQfhWvt7fOKZCFP4X8t_2KU_/view?usp=sharing
+  # Walkthrough video : https://drive.google.com/file/d/1iSqhUtjMCQfhWvt7fOKZCFP4X8t_2KU_/view?usp=sharing
 
 ## 0:00 – 0:24 | Introduction
 Hello everyone, my name is Prema Tulasi, and welcome to my project demonstration. For this assessment, I developed Ajaia Docs, a lightweight collaborative document editor inspired by Google Docs. This is the main dashboard, where users can create documents and see their own and shared ones.
